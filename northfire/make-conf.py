@@ -71,6 +71,15 @@ ANOPE = [
      '\tmemory_cost = 19456'),
     ('\t#time_cost = 3', '\ttime_cost = 2'),
     ('#module { name = "enc_sha256" }', 'module { name = "enc_sha256" }'),
+    # The email with a forum sign-in code (nf_forum, 2026-12-25)
+    ('\t\t\tfile[ro_RO.UTF-8] = "email/ro_RO/memo.example.html"\n\t\t}\n\t}\n}\n',
+     '\t\t\tfile[ro_RO.UTF-8] = "email/ro_RO/memo.example.html"\n\t\t}\n\t}\n\n'
+     '\t/* Northfire: the email with a forum sign-in code (nf_forum). */\n'
+     '\tforum_code\n\t{\n'
+     '\t\tsubject = "Your Northfire forum sign-in code"\n'
+     '\t\tmessage\n\t\t{\n\t\t\tfile = "email/northfire/forum_code.txt"\n\t\t}\n'
+     '\t\tmessage\n\t\t{\n\t\t\tcontent_type = "text/html; charset=UTF-8"\n\t\t\tfile = "email/northfire/forum_code.html"\n\t\t}\n'
+     '\t}\n}\n'),
 ]
 
 SUBS = {

@@ -66,7 +66,7 @@ When turned on, NickServ refuses IDENTIFY, REGISTER, RECOVER, GROUP and SET PASS
 
 **Smaller changes**
 
-- `/VERSION` and CTCP VERSION say "Northfire Services 1.3 (based on Anope 2.1.29)", and no longer reveal the build flags or which password hash is in use.
+- `/VERSION` and CTCP VERSION say "Northfire Services 1.4 (based on Anope 2.1.29)", and no longer reveal the build flags or which password hash is in use.
 - Upgrading from Anope 2.0 works whichever order the database modules are loaded in. `db_json` lets `db_flatfile` import when there's no JSON database yet.
 - Core: a sign-in request can be marked as having passed its second step (`SetSecondFactorDone`), and new module events `OnIdentifyGate` (refuse a sign-in attempt), `OnIdentifySecondFactor` (ask for a second step once the password is right) and `OnIdentifyResult` (the outcome), for every route. Refusals carry a reason and a message, and `Mail::SendTo` mails any address.
 

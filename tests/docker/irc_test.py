@@ -620,6 +620,78 @@ def test_devicecert():
     a.quit()
 
 
+def code_from_mail(account):
+    """The newest forum sign-in code emailed to an account. Built by Kyle Bargman, 2026-12-25"""
+    mails = mail_log()
+    blocks = [b for b in re.split(r"(?=From: )", mails) if f"sign in to the Northfire forums as {account}" in b]
+    assert blocks, mails[-800:]
+    m = re.search(r"\n\s+(\d{6})\s*\n", blocks[-1])
+    assert m, blocks[-1][-800:]
+    return m.group(1), blocks[-1]
+
+
+def test_forumcode():
+    """nf_forum: forum sign-in codes by IRC or email, no password (owner, 2026-12-25). Built by Kyle Bargman"""
+    print("forum sign-in codes:")
+    register("Mira", "cedar-lamp-61")
+    register("Nils", "quartz-hill-47")
+    register("Oda", "amber-wolf-35")
+    st, r = rpc("northfire.sendCode", ["Mira", "irc"])
+    assert r.get("error", {}).get("code") == -32095, r
+    ok("no IRC code for an account that isn't signed in on IRC")
+    st, r = rpc("northfire.sendCode", ["Mira", "email"])
+    assert r.get("result", {}).get("sent") == "email" and r["result"].get("account") == "Mira", r
+    code, mail = code_from_mail("Mira")
+    assert "Anope" not in mail and "northfire.dev" in mail and "Your Northfire forum sign-in code" in mail, mail[-800:]
+    ok("a code is emailed, in the Northfire email (no Anope)")
+    st, r = rpc("northfire.sendCode", ["Mira", "email"])
+    assert r.get("error", {}).get("code") == -32093, r
+    ok("a second code within a minute is refused (no flooding)")
+    wrong = "000000" if code != "000000" else "111111"
+    st, r = rpc("northfire.checkCode", ["Mira", wrong])
+    assert r.get("error", {}).get("code") == -32092, r
+    ok("a wrong code is refused")
+    st, r = rpc("northfire.checkCode", ["mira", code])
+    assert r.get("result", {}).get("account") == "Mira", r
+    ok("the right code gives the account (primary nick)")
+    st, r = rpc("northfire.checkCode", ["Mira", code])
+    assert r.get("error", {}).get("code") == -32091, r
+    ok("a code works only once")
+
+    n = Client("Nils")
+    n.ns("IDENTIFY quartz-hill-47", r"Password accepted")
+    st, r = rpc("northfire.sendCode", ["Nils", "irc"])
+    assert r.get("result", {}).get("sent") == "irc", r
+    line = n.wait(r"NickServ!.*forum sign-in code is")
+    m = re.search(r"code is \x02?(\d{6})", line)
+    assert m, line
+    ok("an IRC code arrives as a NickServ notice to the signed-in account")
+    st, r = rpc("northfire.checkCode", ["Nils", m.group(1)])
+    assert r.get("result", {}).get("account") == "Nils", r
+    n.wait(r"NickServ!.*signed in to the Northfire forums")
+    ok("it signs in, and the account is told on IRC")
+    n.quit()
+
+    st, r = rpc("northfire.sendCode", ["Oda", "email"])
+    code, _ = code_from_mail("Oda")
+    wrong = "000000" if code != "000000" else "111111"
+    rpc("northfire.checkCode", ["Oda", wrong])
+    rpc("northfire.checkCode", ["Oda", wrong])
+    st, r = rpc("northfire.checkCode", ["Oda", wrong])
+    assert r.get("error", {}).get("code") == -32091, r
+    st, r = rpc("northfire.checkCode", ["Oda", code])
+    assert "error" in r, r
+    ok("three wrong codes void it, even the right one after")
+    st, r = rpc("northfire.sendCode", ["Oda", "pigeon"])
+    assert "error" in r, r
+    st, r = rpc("northfire.sendCode", ["nobody-here", "email"])
+    assert "error" in r, r
+    ok("nothing sent another way, or for an account that doesn't exist")
+    st, r = rpc("northfire.checkCode", ["Mira", "123456"], token="wrongtoken")
+    assert "error" in r, r
+    ok("only the forum's token may ask")
+
+
 if __name__ == "__main__":
     for name in sys.argv[1:]:
         globals()["test_" + name.replace("-", "_")]()

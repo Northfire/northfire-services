@@ -16,7 +16,15 @@
  *   northfire.notify   <account> <text>   a notice to each of the account's connections,
  *                                         or a memo if none is online
  *   northfire.online   <#channel>         the nicks in a public channel
+ *   northfire.sendCode <account> <irc|email>  a sign-in code for the forum (below)
+ *   northfire.checkCode <account> <code>      the account, if the code is right
  * NickServ FORUM [nick] gives the link to a member's forum page.
+ *
+ * Forum sign-in codes (2026-12-25, owner: "no passwords" on the forums): the forum
+ * asks for a 6-digit code for an account, sent either as a NickServ notice to the
+ * account's connections (only when it is signed in on IRC) or to its email. The code
+ * works once, for 10 minutes; three wrong tries void it. One code per account at a
+ * time, one send a minute and five an hour, so nobody can flood someone's IRC or inbox.
  *
  *   module { name = "nf_forum"; forum_url = "https://northfire.dev/forums"; announce = "#Northfire"; }
  *
@@ -26,6 +34,7 @@
 #include "module.h"
 #include "modules/rpc.h"
 #include "modules/memoserv/service.h"
+#include "mail.h"
 
 namespace
 {
@@ -38,7 +47,44 @@ namespace
 		ERR_SUSPENDED = RPC::ERR_CUSTOM_START + 1,
 		ERR_NOT_ALLOWED = RPC::ERR_CUSTOM_START + 2,
 		ERR_NO_CHANNEL = RPC::ERR_CUSTOM_START + 3,
+		ERR_NOT_ONLINE = RPC::ERR_CUSTOM_START + 4,
+		ERR_NO_EMAIL = RPC::ERR_CUSTOM_START + 5,
+		ERR_TOO_SOON = RPC::ERR_CUSTOM_START + 6,
+		ERR_BAD_CODE = RPC::ERR_CUSTOM_START + 7,
+		ERR_NO_CODE = RPC::ERR_CUSTOM_START + 8,
+		ERR_NOT_SENT = RPC::ERR_CUSTOM_START + 9,
 	};
+
+	/* Built by Kyle Bargman, 2026-12-25: one outstanding forum sign-in code */
+	const time_t SIGNIN_TIME = 600;
+	const unsigned SIGNIN_TRIES = 3;
+	struct SignInCode final
+	{
+		Anope::string account;  /* lower case */
+		Anope::string code;     /* 6 digits */
+		time_t expires;
+		unsigned tries;
+	};
+	std::vector<SignInCode> signin_codes;
+	std::map<Anope::string, std::vector<time_t>> signin_sends;  /* account (lower case) -> when codes were sent */
+	Mail::Template forumcode("forum_code");
+	bool forumcode_ok = false;
+
+	void ExpireSignIn()
+	{
+		signin_codes.erase(std::remove_if(signin_codes.begin(), signin_codes.end(), [](const SignInCode &c) { return c.expires <= Anope::CurTime; }), signin_codes.end());
+		for (auto it = signin_sends.begin(); it != signin_sends.end();)
+		{
+			auto &v = it->second;
+			v.erase(std::remove_if(v.begin(), v.end(), [](time_t t) { return t + 3600 <= Anope::CurTime; }), v.end());
+			it = v.empty() ? signin_sends.erase(it) : std::next(it);
+		}
+	}
+
+	void ForgetSignIn(const Anope::string &lower)
+	{
+		signin_codes.erase(std::remove_if(signin_codes.begin(), signin_codes.end(), [&](const SignInCode &c) { return c.account == lower; }), signin_codes.end());
+	}
 
 	/* Built by Kyle Bargman: one outstanding login code */
 	struct Token final
@@ -252,6 +298,148 @@ public:
 	}
 };
 
+/* Built by Kyle Bargman, 2026-12-25: RPC northfire.sendCode <account> <irc|email> */
+class SendCodeRPC final
+	: public RPC::Event
+{
+public:
+	SendCodeRPC(Module *o) : RPC::Event(o, "northfire.sendCode", 2) { }
+
+	bool Run(RPC::ServiceInterface *iface, HTTP::Client *client, RPC::Request &request) override
+	{
+		auto *nc = FindAccount(request.data[0]);
+		const auto &via = request.data[1];
+		if (!nc)
+		{
+			request.Error(ERR_NO_ACCOUNT, "No such account");
+			return true;
+		}
+		if (nc->HasExt("NS_SUSPENDED"))
+		{
+			request.Error(ERR_SUSPENDED, "Account suspended");
+			return true;
+		}
+		auto *ns = Config->GetClient("NickServ");
+		const bool irc = via.equals_ci("irc");
+		if (!irc && !via.equals_ci("email"))
+		{
+			request.Error(RPC::ERR_INVALID_PARAMS, "Send the code by irc or email");
+			return true;
+		}
+		if (irc && (nc->users.empty() || !ns))
+		{
+			request.Error(ERR_NOT_ONLINE, "Not signed in on IRC");
+			return true;
+		}
+		if (!irc && (nc->email.empty() || !Config->GetBlock("mail").Get<bool>("usemail")))
+		{
+			request.Error(ERR_NO_EMAIL, "No email to send to");
+			return true;
+		}
+
+		ExpireSignIn();
+		const auto lower = nc->display.lower();
+		auto &sends = signin_sends[lower];
+		if ((!sends.empty() && sends.back() + 60 > Anope::CurTime) || sends.size() >= 5)
+		{
+			request.Error(ERR_TOO_SOON, "Too many codes asked for");
+			return true;
+		}
+
+		ForgetSignIn(lower);  /* one code at a time */
+		SignInCode c;
+		c.account = lower;
+		c.code = Anope::Format("%06u", static_cast<unsigned>(Anope::RandomNumber()) % 1000000U);
+		c.expires = Anope::CurTime + SIGNIN_TIME;
+		c.tries = 0;
+
+		bool sent = false;
+		if (irc)
+		{
+			for (auto *u : nc->users)
+				u->SendMessage(ns, "Your Northfire forum sign-in code is \002%s\002. It works once, for 10 minutes. Didn't ask for it? Ignore this: nobody gets in without the code.", c.code.c_str());
+			sent = true;
+		}
+		else
+		{
+			Anope::map<Anope::string> vars = {
+				{ "nick",   nc->display },
+				{ "code",   c.code },
+				{ "expiry", Anope::Duration(SIGNIN_TIME, nc) },
+			};
+			if (forumcode_ok)
+				sent = forumcode.Send(nc, vars);
+			else
+				sent = Mail::Send(nc, "Your Northfire forum sign-in code",
+					"Hello,\n\nYour Northfire forum sign-in code is " + c.code + ". It works once, for 10 minutes.\n\n"
+					"If you didn't ask for it, ignore this email: nobody gets in without the code.\n\nThe Northfire IRC Network\nhttps://northfire.dev\n");
+		}
+		if (!sent)
+		{
+			request.Error(ERR_NOT_SENT, "The code could not be sent");
+			return true;
+		}
+
+		signin_codes.push_back(c);
+		sends.push_back(Anope::CurTime);
+		Log(LOG_NORMAL, "forum") << "Forum sign-in code for " << nc->display << " sent by " << (irc ? "IRC" : "email");
+		request.Root()
+			.Reply("account", nc->display)
+			.Reply("sent", irc ? "irc" : "email")
+			.Reply("expires", static_cast<int64_t>(c.expires));
+		return true;
+	}
+};
+
+/* Built by Kyle Bargman, 2026-12-25: RPC northfire.checkCode <account> <code> */
+class CheckCodeRPC final
+	: public RPC::Event
+{
+public:
+	CheckCodeRPC(Module *o) : RPC::Event(o, "northfire.checkCode", 2) { }
+
+	bool Run(RPC::ServiceInterface *iface, HTTP::Client *client, RPC::Request &request) override
+	{
+		auto *nc = FindAccount(request.data[0]);
+		if (!nc)
+		{
+			request.Error(ERR_NO_ACCOUNT, "No such account");
+			return true;
+		}
+		ExpireSignIn();
+		const auto lower = nc->display.lower();
+		auto it = std::find_if(signin_codes.begin(), signin_codes.end(), [&](const SignInCode &c) { return c.account == lower; });
+		if (it == signin_codes.end())
+		{
+			request.Error(ERR_NO_CODE, "No code waiting (or it expired)");
+			return true;
+		}
+		if (!Anope::TimingSafeEquals(it->code, request.data[1]))
+		{
+			if (++it->tries >= SIGNIN_TRIES)
+			{
+				signin_codes.erase(it);
+				request.Error(ERR_NO_CODE, "Too many wrong codes: ask for a new one");
+			}
+			else
+				request.Error(ERR_BAD_CODE, "Wrong code");
+			return true;
+		}
+		signin_codes.erase(it);  /* once */
+		if (nc->HasExt("NS_SUSPENDED"))
+		{
+			request.Error(ERR_SUSPENDED, "Account suspended");
+			return true;
+		}
+		Log(LOG_NORMAL, "forum") << "Forum sign-in code used for " << nc->display;
+		if (auto *ns = Config->GetClient("NickServ"))
+			for (auto *u : nc->users)
+				u->SendMessage(ns, "You signed in to the Northfire forums. Wasn't you? Tell the staff in #Northfire.");
+		request.Root().Reply("account", nc->display);
+		return true;
+	}
+};
+
 /* Built by Kyle Bargman: NickServ FORUM [nick] */
 class CommandNSForum final
 	: public Command
@@ -269,7 +457,7 @@ public:
 		if (!nc)
 		{
 			if (params.empty())
-				source.Reply(_("The forums are at %s . Sign in there with your nick and NickServ password."), forum_url.c_str());
+				source.Reply(_("The forums are at %s . Sign in there with your nick and a code sent to you here on IRC or by email."), forum_url.c_str());
 			else
 				source.Reply(_("\002%s\002 isn't a registered nick."), params[0].c_str());
 			return;
@@ -283,7 +471,8 @@ public:
 		source.Reply(" ");
 		source.Reply(_("Gives the link to a member's page on the Northfire forums "
 			"(yours, or another nick's). On the forums you sign in with your nick "
-			"and NickServ password, and you can chat from there in one click."));
+			"and a code that NickServ sends you here on IRC or by email (or a passkey), "
+			"and you can chat from there in one click."));
 		return true;
 	}
 };
@@ -296,6 +485,8 @@ class NFForum final
 	AnnounceRPC announcerpc;
 	NotifyRPC notifyrpc;
 	OnlineRPC onlinerpc;
+	SendCodeRPC sendcoderpc;
+	CheckCodeRPC checkcoderpc;
 	CommandNSForum commandnsforum;
 
 public:
@@ -306,10 +497,12 @@ public:
 		, announcerpc(this)
 		, notifyrpc(this)
 		, onlinerpc(this)
+		, sendcoderpc(this)
+		, checkcoderpc(this)
 		, commandnsforum(this)
 	{
 		this->SetAuthor("Kyle Bargman");
-		this->SetVersion("1.0");
+		this->SetVersion("1.1");
 	}
 
 	~NFForum() override
@@ -317,6 +510,9 @@ public:
 		for (auto &t : tokens)
 			t.code.clear();
 		tokens.clear();
+		for (auto &c : signin_codes)
+			c.code.clear();
+		signin_codes.clear();
 	}
 
 	void OnReload(Configuration::Conf &conf) override
@@ -329,6 +525,18 @@ public:
 		spacesepstream sep(block.Get<const Anope::string>("announce", ""));
 		for (Anope::string c; sep.GetToken(c);)
 			announce_channels.push_back(c);
+
+		/* the email for a forum sign-in code (mail:forum_code); a plain one if it isn't configured */
+		try
+		{
+			forumcode.Reload(conf);
+			forumcode_ok = conf.GetBlock("mail").Get<bool>("usemail");
+		}
+		catch (const ConfigException &ex)
+		{
+			forumcode_ok = false;
+			Log(this) << "No mail:forum_code template, sending plain emails: " << ex.GetReason();
+		}
 	}
 
 	/* Built by Kyle Bargman: a one-time login code works as the password, once */

@@ -1,0 +1,13 @@
+Hello,
+
+Here is your code to sign in to the Northfire forums as {nick}:
+
+    {code}
+
+It works once, for {expiry}. Type it on the sign-in page where you asked for it.
+
+This email was sent because someone asked to sign in to the Northfire forums as {nick}.
+If that wasn't you, ignore this email: nobody gets in without the code.
+
+The Northfire IRC Network
+https://northfire.dev
