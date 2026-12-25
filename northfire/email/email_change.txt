@@ -1,0 +1,13 @@
+Hello,
+
+The account {account} on Northfire asked to change its email from {old_email} to {new_email}. To confirm, send this on IRC:
+
+    /msg NickServ CONFIRM EMAIL {code}
+
+The code expires in {expiry}; until then the old address stays.
+
+This email was sent because an email change was asked for on Northfire.
+If that wasn't you, you can ignore this email.
+
+The Northfire IRC Network
+https://northfire.dev

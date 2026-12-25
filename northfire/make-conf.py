@@ -14,6 +14,7 @@ secrets.conf and local.conf next to anope.conf on the server, never in git.
 """
 
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -54,7 +55,7 @@ ANOPE = [
      '\tdescription = "Services for the Northfire IRC Network"'),
     ('module { name = "inspircd" }', 'module { name = "unrealircd" }'),
     ('\tnetworkname = "LocalNet"', '\tnetworkname = "Northfire"'),
-    ('\tsendfrom = "LocalNet <services@example.com>"', '\tsendfrom = "Northfire <services@northfire.net>"'),
+    ('\tsendfrom = "LocalNet <services@example.com>"', '\tsendfrom = "Northfire <noreply@northfire.dev>"'),
     # Logs: also to #services, and Northfire's sign-in alerts to the opers
     ('\ttarget = "services.log"\n', '\ttarget = "services.log #services"\n'),
     ('\t#target = "services.log #services"\n', ''),
@@ -114,10 +115,25 @@ include
 """
 
 
+def northfire_emails(text):
+    """Every email uses Northfire's own templates (northfire/email, installed as
+    conf/email/northfire): upstream's carry Anope's logo and name, which users must
+    never see. The translated bodies are upstream's too, so they are dropped and
+    every language gets the Northfire one. Built by Kyle Bargman, 2026-12-25."""
+    text, n = re.subn(r'file = "email/([a-z_]+)\.example\.(txt|html)"', r'file = "email/northfire/\1.\2"', text)
+    if n != 8:
+        sys.exit(f"make-conf: anope: expected 8 email templates, found {n}")
+    text, n = re.subn(r'\n\t+file\[[A-Za-z_]+\.UTF-8\] = "email/[^"]+"', "", text)
+    if n == 0:
+        sys.exit("make-conf: anope: no translated email templates found to drop")
+    return text
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     src = (DATA / "anope.example.conf").read_text()
     text = edit(src, "anope", ANOPE)
+    text = northfire_emails(text)
     for sub in SUBS:
         text = text.replace(f'name = "{sub}.example.conf"', f'name = "{sub}.conf"')
     (OUT / "anope.conf").write_text(HEADER.format(src="anope.example.conf") + text + TAIL)

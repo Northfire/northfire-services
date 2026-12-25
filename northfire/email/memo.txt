@@ -1,0 +1,13 @@
+Hello,
+
+{receiver}, you have a new memo on Northfire from {sender}:
+
+    {text}
+
+It is memo number {number}. Read it with /msg MemoServ READ {number}
+
+This email was sent because your Northfire account gets memos by email.
+If that wasn't you, you can ignore this email.
+
+The Northfire IRC Network
+https://northfire.dev

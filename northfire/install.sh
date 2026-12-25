@@ -27,6 +27,8 @@ for f in northfire/conf/*.conf; do
 		cp "$f" "$DEST/conf/$name"
 	fi
 done
+# Northfire's own email templates (always replaced: they are ours, not settings)
+mkdir -p "$DEST/conf/email/northfire" && cp northfire/email/*.html northfire/email/*.txt "$DEST/conf/email/northfire/"
 [ -e "$DEST/conf/secrets.conf" ] || { cp northfire/conf/secrets.example.conf "$DEST/conf/secrets.conf"; chmod 600 "$DEST/conf/secrets.conf"; }
 [ -e "$DEST/conf/local.conf" ] || cp northfire/conf/local.example.conf "$DEST/conf/local.conf"
 

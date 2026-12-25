@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Northfire Services email (memo). Built by Kyle Bargman, 2026-12-25. -->
+<html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>New memo for {receiver.html} on Northfire</title>
+  </head>
+  <body style="background-color: #0b0b0b; color: #cfcfcf; font-family: Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; margin: 0; padding: 16px">
+    <div style="background: #151515; border: 1px solid #2a2a2a; border-radius: 8px; margin: 0 auto; max-width: 600px; padding: 24px">
+      <div align="center" style="margin-bottom: 8px">
+        <img src="https://northfire.dev/images/northfiress.png" width="197" height="116" alt="Northfire">
+      </div>
+      <p>Hello,</p>
+      <p><strong style="color: #fff">{receiver.html}</strong>, you have a new memo on Northfire from <strong style="color: #fff">{sender.html}</strong>:</p>
+      <p style="border-left: 4px solid #e8a87c; margin: 0 0 16px; padding-left: 16px">{text.html}</p>
+      <p>It is memo number {number}. Read it with <code style="color: #ffb38a">/msg MemoServ READ {number}</code>.</p>
+      <p style="margin-bottom: 0">The Northfire IRC Network<br><a href="https://northfire.dev" style="color: #e8a87c">northfire.dev</a></p>
+    </div>
+    <div style="color: #6f6f6f; font-size: 12px; margin-top: 24px; text-align: center">
+      This email was sent because your Northfire account gets memos by email.
+      <br>
+      If that wasn't you, you can ignore this email.
+    </div>
+  </body>
+</html>
