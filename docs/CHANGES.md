@@ -1,5 +1,83 @@
 # Anope Change Log
 
+## Anope 2.1.29 (2026-12-13)
+
+### Breaking Changes
+
+* Removed the regex_tre module. TRE is largely unmaintained and there are better regex modules included (such as regex_stdlib) that users can migrate to.
+
+* Removed the webcpanel module. This module was extremely buggy and Anope is not really designed to handle the level and kind of HTTP requests that modern web applications get. Now the JSON-RPC interface exists it is possible for an external application to communicate with Anope making it unnecessary for the webcpanel module to be directly integrated.
+
+### Security Changes
+
+* Fixed a crash caused by parsing hex colours when splitting a message to send.
+
+Many thanks to Dickson Wu for reporting this vulnerability and providing a patch.
+
+### General Changes
+
+* Allowed clearing the description of an access entry.
+
+* Fixed not replacing non-breaking spaces in RPC output.
+
+* Fixed showing superadmin in the OperServ help when it is disabled.
+
+* Fixed wrapping extbans when relinking after a connection loss.
+
+* Updated the Windows dependencies.
+
+## Anope 2.1.28 (2026-11-21)
+
+### Security Changes
+
+* Added origin filtering to the web panel.
+
+* Changed the httpd module to use a stricter cookie policy.
+
+* Fixed a crash caused by an unsafe substr in ns_alist.
+
+* Fixed a crash caused by erroneously copying memos when cloning a channel.
+
+* Fixed a crash caused by ungrouping nicknames.
+
+* Fixed a hang caused by inefficient checking of whether a user has deep access on a channel.
+
+* Fixed a hang caused by user-provided massive number ranges.
+
+* Fixed bypassing unconfirmed status via grouping and ungrouping.
+
+* Fixed random numbers used for confirmation codes erroneously being predictable.
+
+* Fixed the logging system not stripping characters that are unsafe on IRC before writing to the log.
+
+* Fixed the webcpanel module not rejecting commands containing characters that are unsafe on IRC.
+
+* Fixed the webcpanel module to properly sanitise get/post data.
+
+Many thanks to Bram Matthys (Syzop) from UnrealIRCd for their work finding, reporting, and testing fixes for the security issues fixed in this release. This security release would have not been possible without their help.
+
+### General Changes
+
+* Added a new Russian translation.
+
+* Added support for clickable confirmation links in the web interfac.
+
+* Fixed counting the number of modes that are already set on a channel.
+
+* Fixed parsing channel metadata on InspIRCd.
+
+* Fixed user away state being inverted in the RPC interface.
+
+* Updated the Romanian translation.
+
+* Updated the vendored libraries.
+
+### Developer Changes
+
+* Added `Channel::ClearModes` to automate clearing all modes on a target.
+
+* Updated the protocol interface to allow declaring that an IRCd has limited support for clearing modes on a user.
+
 ## Anope 2.1.27 (2026-09-15)
 
 ### General Changes

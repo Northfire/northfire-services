@@ -2,10 +2,10 @@ name: irctest
 
 # Last checked: 2026-06-29
 env:
-  INSPIRCD_REF: v4.11.0  # 2026-06-06
-  IRCTEST_REF: ff6ef19d96cacd79ea8033dda2cf660fe5cdba52  # 2026-06-20
-  SOLANUM_REF: a17cc145a7de564e49b84807d335289f30b12d00  # 2026-06-23
-  UNREALIRCD_REF: 1250b7f014dbbe1dae13138dbef6e52c6dcd5557  # 2026-05-15 (6.2.5)
+  INSPIRCD_REF: v4.12.1  # 2026-09-25
+  IRCTEST_REF: 7d5d761b7b67f9031daf7784e743d630def22a96  # 2026-10-31
+  SOLANUM_REF: bf174f6e80c828a6019d5c2c0f35d93c95ad6b02  # 2026-12-09
+  UNREALIRCD_REF: 42ceb6daec22c348f7b2efdddd3206f9a064975c  # 2026-11-27
 
 on:
   pull_request:
@@ -105,12 +105,9 @@ jobs:
 
     - name: Build
       run: |-
-        sudo apt-get install --update build-essential libltdl-dev --assume-yes
-        ./autogen.sh
-        ./configure \
-          --enable-fhs-paths \
-          --prefix $HOME/software/solanum
-        make -j$(($(getconf _NPROCESSORS_ONLN) + 1)) install
+        sudo apt-get install --update build-essential libltdl-dev meson --assume-yes
+        meson setup ${{ github.workspace }}/build --prefix $HOME/software/solanum -Dfhs_paths=true -Dbuildtype=debug
+        meson install -C ${{ github.workspace }}/build
 
     - name: Make artifact
       run: |-
@@ -203,7 +200,7 @@ jobs:
         repository: progval/irctest
 
     # Built by Kyle Bargman, 2026-11-22: irctest reads the version from "anope --version" expecting
-    # "Anope-2.1.x"; Northfire Services says "Northfire Services 1.2 (based on Anope 2.1.27)".
+    # "Anope-2.1.x"; Northfire Services says "Northfire Services 1.3 (based on Anope 2.1.29)".
     - name: Teach irctest the Northfire version text
       run: |-
         python3 - <<'PY'

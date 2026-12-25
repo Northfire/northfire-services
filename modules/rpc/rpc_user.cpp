@@ -246,7 +246,7 @@ private:
 
 		void SendMessage(BotInfo *source, const Anope::string &msg) override
 		{
-			root.Reply(Anope::RemoveFormatting(msg.replace_all_cs("\x1A", "\x20")));
+			root.Reply(Anope::RemoveFormatting(msg.replace_all_cs("\x1B", "\x20")));
 		};
 	};
 
@@ -285,7 +285,7 @@ public:
 		{
 			if (!command.empty())
 				command.push_back(' ');
-			command.append(request.data[i]);
+			command.append(Anope::ReplaceUnsafe(request.data[i]));
 		}
 
 		User *u = nullptr;

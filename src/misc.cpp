@@ -24,6 +24,7 @@
 
 #include <cerrno>
 #include <climits>
+#include <limits>
 #include <numeric>
 #include <mutex>
 #include <random>
@@ -33,6 +34,9 @@
 #ifndef _WIN32
 #include <sys/socket.h>
 #include <netdb.h>
+# ifdef __APPLE__
+#  include <sys/random.h>
+# endif
 #endif
 
 NumberList::NumberList(const Anope::string &list, bool descending) : desc(descending)
@@ -53,7 +57,11 @@ NumberList::NumberList(const Anope::string &list, bool descending) : desc(descen
 			if (auto num = Anope::TryConvert<unsigned>(token, &error))
 			{
 				if (error.empty())
+				{
 					numbers.insert(num.value());
+					if (numbers.size() >= MAX_NUMBERS)
+						return;
+				}
 			}
 			else
 			{
@@ -79,8 +87,15 @@ NumberList::NumberList(const Anope::string &list, bool descending) : desc(descen
 				auto num1 = n1.value();
 				auto num2 = n2.value();
 				if (error.empty() && error2.empty())
+				{
+					num2 = std::min<unsigned>(std::numeric_limits<unsigned>::max() - 1, num2);
 					for (unsigned i = num1; i <= num2; ++i)
+					{
 						numbers.insert(i);
+						if (numbers.size() >= MAX_NUMBERS)
+							return;
+					}
+				}
 			}
 			else
 			{
@@ -510,11 +525,11 @@ bool LineWrapper::GetLine(Anope::string &out)
 						break;
 					}
 
-					auto color = text.substr(start, idx - start + 1);
-					toggle_formatting(color);
-					out.append(color);
 				}
 
+				auto color = text.substr(start, idx - start + 1);
+				toggle_formatting(color);
+				out.append(color);
 				break;
 			}
 
@@ -570,7 +585,7 @@ bool LineWrapper::GetLine(Anope::string &out)
 			last_space = idx;
 
 		text.erase(0, last_space + 1);
-		out.erase(last_space);
+		out.erase(std::min(last_space, out.length()));
 	}
 	else
 	{
@@ -948,7 +963,7 @@ Anope::string Anope::LastError()
 }
 
 /* Northfire: the version shown to people. Built by Kyle Bargman */
-#define NORTHFIRE_VERSION "1.2"
+#define NORTHFIRE_VERSION "1.3"
 Anope::string Anope::DisplayVersion()
 {
 	return "Northfire Services " NORTHFIRE_VERSION " (based on Anope " + Anope::ToString(VERSION_MAJOR) + "." + Anope::ToString(VERSION_MINOR) + "." + Anope::ToString(VERSION_PATCH) + ")";
@@ -1046,6 +1061,18 @@ Anope::string Anope::RemoveFormatting(const Anope::string &buf)
 		}
 	}
 	return newbuf;
+}
+
+Anope::string Anope::ReplaceUnsafe(const Anope::string &text)
+{
+	Anope::string newtext;
+	for (auto chr : text)
+	{
+		if (chr == '\0' || chr == '\n' || chr == '\r')
+			chr = ' ';
+		newtext.push_back(chr);
+	}
+	return newtext;
 }
 
 Anope::string Anope::Resolve(const Anope::string &host, int type)
