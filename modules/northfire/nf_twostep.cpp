@@ -25,6 +25,29 @@
  *  - Services staff can turn it off for an account that lost its phone and its
  *    recovery codes (2FA RESET <nick>, privilege nickserv/twostep/reset).
  *
+ * New places (Kyle Bargman, 2026-12-25, owner: codes by email on IRC too):
+ * an account without an authenticator app that signs in with its password
+ * (IDENTIFY, SASL PLAIN, RECOVER, GROUP) from a place it hasn't used before
+ * is held too. A 6-digit code goes to the account's email (mail:signin_code)
+ * and, as a notice, to its other signed-in connections; NickServ CODE with it
+ * within 10 minutes finishes the sign-in. Three wrong tries void a code.
+ *  - A place is the address's network: IPv4 /24, IPv6 /48. Every sign-in
+ *    (certificate ones too) remembers its place; places unused for
+ *    newplace_forget (180 days) are forgotten, and 20 at most are kept.
+ *  - An account with no remembered places yet (everyone, when this came in)
+ *    signs in once without a code, and that place is remembered.
+ *  - Accounts with no email, or one not confirmed yet, are not held, and
+ *    neither is the website (RPC): its sign-ins have their own codes.
+ *  - One email a minute and five an hour per account.
+ *
+ * module
+ * {
+ *     name = "nf_twostep"
+ *     newplace = yes
+ *     newplace_routes = "ns_identify ns_recover ns_group ns_sasl_plain"
+ *     newplace_forget = 180d
+ * }
+ *
  * SPDX-License-Identifier: GPL-2.0-only
  */
 
@@ -214,6 +237,9 @@ namespace
 		Anope::string account, address;
 		time_t expires = 0;
 		unsigned tries = 0;
+		Anope::string code;   /* Built by Kyle Bargman: the emailed code of a new-place sign-in */
+		bool emailed = false;
+		time_t sent = 0;
 	};
 
 	struct Wrong final
@@ -224,6 +250,16 @@ namespace
 
 	const time_t PENDING_TIME = 300, WRONG_WINDOW = 900, WRONG_LOCK = 900;
 	const unsigned WRONG_LIMIT = 5, RECOVERY_CODES = 10;
+	const time_t NEWPLACE_TIME = 600;
+	const unsigned NEWPLACE_TRIES = 3, PLACES_MAX = 20;
+
+	/* Built by Kyle Bargman: the network an address belongs to (IPv4 /24, IPv6 /48) */
+	Anope::string PlaceOf(const Anope::string &addr)
+	{
+		const bool v6 = addr.find(':') != Anope::string::npos;
+		cidr c(addr, v6 ? 48 : 24);
+		return c.valid() ? c.mask() : addr;
+	}
 }
 
 class NFTwoStep;
@@ -237,7 +273,7 @@ public:
 
 	CommandNSCode(Module *creator) : Command(creator, "nickserv/code", 1, 2)
 	{
-		this->SetDesc(_("Finish a two-step sign-in"));
+		this->SetDesc(_("Finish a two-step or new-place sign-in"));
 		this->SetSyntax(_("[\037account\037] \037code\037"));
 		this->AllowUnregistered(true);
 		this->RequireUser(true);
@@ -260,6 +296,11 @@ public:
 			"\002IDENTIFY\002 (or your client's SASL sign-in) accepts your password, "
 			"send the 6-digit code from your authenticator app with this command "
 			"within five minutes. A recovery code works too, once.\n"
+			" \n"
+			"Signing in with your password from a place you haven't used before "
+			"also needs a code: it is emailed to the address on your account (and "
+			"sent to your other signed-in connections). Send it with this command "
+			"within ten minutes; after that the place is remembered.\n"
 			" \n"
 			"Name the \037account\037 only if you signed in to more than one at once."
 		));
@@ -328,6 +369,15 @@ class NFTwoStep final
 	SerializableExtensibleItem<Anope::string> recovery;  /* recovery code hashes, space separated */
 	SerializableExtensibleItem<Anope::string> laststep;  /* the last 30-second step used */
 	PrimitiveExtensibleItem<Anope::string> setup;        /* a key waiting for CONFIRM */
+	SerializableExtensibleItem<Anope::string> places;    /* Built by Kyle Bargman: "place:last-used place:last-used ..." */
+
+	/* Built by Kyle Bargman: new-place sign-ins */
+	bool newplace = true;
+	std::set<Anope::string, ci::less> newplace_routes;
+	time_t newplace_forget = 180 * 86400;
+	std::map<Anope::string, std::vector<time_t>, ci::less> newplace_sends;
+	Mail::Template signincode { "signin_code" };
+	bool signincode_ok = false;
 
 	std::vector<Pending> pending;
 	std::map<Anope::string, Wrong, ci::less> wrong;
@@ -351,10 +401,10 @@ class NFTwoStep final
 			return;
 		w.count = 0;
 		w.locked_until = Anope::CurTime + WRONG_LOCK;
-		Log(this, "alert") << "Two-step codes for " << nc->display << " are paused for " << Anope::Duration(WRONG_LOCK)
+		Log(this, "alert") << "Sign-in codes for " << nc->display << " are paused for " << Anope::Duration(WRONG_LOCK)
 			<< " after " << WRONG_LIMIT << " wrong codes (last from " << address << ")";
 		NFNotify::Owner(nc, "someone has your password",
-			"Someone signed in to your account " + nc->display + " with the right password but wrong two-step codes " + Anope::ToString(WRONG_LIMIT)
+			"Someone signed in to your account " + nc->display + " with the right password but wrong sign-in codes " + Anope::ToString(WRONG_LIMIT)
 			+ " times, the last from " + address + ". Your account is safe, but they know your password: change it now with /msg NickServ SET PASSWORD.");
 	}
 
@@ -458,6 +508,11 @@ class NFTwoStep final
 		}
 
 		NickAlias *na = found != pending.end() ? NickAlias::Find(found->account) : nullptr;
+		if (na && found->emailed)
+		{
+			PlaceCode(source, found, na, code);
+			return;
+		}
 		auto *key = na ? secret.Get(na->nc) : nullptr;
 		if (!na || !key)
 		{
@@ -492,6 +547,182 @@ class NFTwoStep final
 		Log(LOG_COMMAND, source, &commandnscode) << "and identified for account " << na->nc->display << " (two-step" << (used_recovery ? ", recovery code)" : ")");
 		source.Reply(_("Code accepted - you are now recognized."));
 		u->Identify(na);
+	}
+
+	/* Built by Kyle Bargman: CODE for a sign-in from a new place (the emailed code) */
+	void PlaceCode(CommandSource &source, std::vector<Pending>::iterator found, NickAlias *na, Anope::string code)
+	{
+		User *u = source.GetUser();
+		code = code.replace_all_cs(" ", "");
+		if (CodesLocked(na->nc))
+		{
+			source.Reply(_("Too many wrong codes. Please wait a while and try again."));
+			return;
+		}
+		if (code.length() != found->code.length() || !Anope::TimingSafeEquals(code, found->code))
+		{
+			Log(LOG_COMMAND, source, &commandnscode) << "with a wrong new-place code for " << na->nc->display;
+			WrongCode(na->nc, u->ip.addr());
+			if (++found->tries >= NEWPLACE_TRIES)
+			{
+				pending.erase(found);
+				source.Reply(_("That code isn't right, and it no longer works. Send \002IDENTIFY\002 with your password to get a new one."));
+			}
+			else
+				source.Reply(_("That code isn't right. Check the newest email and try again."));
+			return;
+		}
+
+		pending.erase(found);
+		wrong.erase(na->nc->display);
+		if (u->IsIdentified())
+			Log(LOG_COMMAND, source, &commandnscode) << "to log out of account " << u->Account()->display;
+		Log(LOG_COMMAND, source, &commandnscode) << "and identified for account " << na->nc->display << " (new place, emailed code)";
+		source.Reply(_("Code accepted - you are now recognized. This place is remembered, so it won't need a code next time."));
+		u->Identify(na);
+	}
+
+	/* Built by Kyle Bargman: remember (or refresh) the place a sign-in came from */
+	void Remember(NickCore *nc, const Anope::string &addr)
+	{
+		if (addr.empty())
+			return;
+		const auto place = PlaceOf(addr);
+		std::vector<std::pair<Anope::string, time_t>> list;
+		if (auto *p = places.Get(nc))
+		{
+			spacesepstream sep(*p);
+			for (Anope::string tok; sep.GetToken(tok);)
+			{
+				const auto colon = tok.rfind('=');
+				if (colon == Anope::string::npos)
+					continue;
+				const auto when = Anope::Convert<time_t>(tok.substr(colon + 1), 0);
+				const auto pl = tok.substr(0, colon);
+				if (pl != place && when + newplace_forget > Anope::CurTime)
+					list.emplace_back(pl, when);
+			}
+		}
+		list.emplace_back(place, Anope::CurTime);
+		std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+		if (list.size() > PLACES_MAX)
+			list.resize(PLACES_MAX);
+		Anope::string out;
+		for (const auto &[pl, when] : list)
+			out += (out.empty() ? "" : " ") + pl + "=" + Anope::ToString(when);
+		places.Set(nc, out);
+	}
+
+	/* Built by Kyle Bargman: 1 = a known place, 0 = a new place, -1 = no places remembered yet */
+	int KnownPlace(NickCore *nc, const Anope::string &addr)
+	{
+		auto *p = places.Get(nc);
+		if (!p || p->empty())
+			return -1;
+		const auto place = PlaceOf(addr);
+		bool any = false;
+		spacesepstream sep(*p);
+		for (Anope::string tok; sep.GetToken(tok);)
+		{
+			const auto colon = tok.rfind('=');
+			if (colon == Anope::string::npos)
+				continue;
+			if (Anope::Convert<time_t>(tok.substr(colon + 1), 0) + newplace_forget <= Anope::CurTime)
+				continue;
+			any = true;
+			if (tok.substr(0, colon) == place)
+				return 1;
+		}
+		return any ? 0 : -1;
+	}
+
+	/* Built by Kyle Bargman: hold a password sign-in from a new place until the emailed code comes back */
+	EventReturn NewPlace(IdentifyRequest *req, NickAlias *na)
+	{
+		NickCore *nc = na->nc;
+		if (!newplace || req->IsSecondFactorDone() || !req->GetOwner() || !newplace_routes.count(req->GetOwner()->name))
+			return EVENT_CONTINUE;
+		if (nc->email.empty() || nc->HasExt("UNCONFIRMED") || req->GetAddress().empty())
+			return EVENT_CONTINUE;
+		if (KnownPlace(nc, req->GetAddress()) != 0)
+			return EVENT_CONTINUE;  /* known, or nothing remembered yet (this sign-in will be) */
+
+		if (CodesLocked(nc))
+		{
+			req->Refuse("second-factor", _("Too many wrong codes. Please wait a while and try again."));
+			return EVENT_STOP;
+		}
+
+		const Anope::string addr = req->GetAddress();
+		const Anope::string held = _("Password accepted. You're signing in from a place this account hasn't used before, so we emailed a 6-digit code to the address on the account. Send \002/msg NickServ CODE \037code\037\002 within 10 minutes to finish signing in.");
+
+		for (auto it = pending.begin(); it != pending.end();)
+			it = it->expires <= Anope::CurTime ? pending.erase(it) : std::next(it);
+		/* A code already on its way to this place: don't send another so soon */
+		for (const auto &p : pending)
+		{
+			if (p.emailed && p.address == addr && p.account.equals_ci(na->nick) && p.sent + 60 > Anope::CurTime)
+			{
+				req->Refuse("second-factor", held);
+				return EVENT_STOP;
+			}
+		}
+
+		auto &sends = newplace_sends[nc->display];
+		sends.erase(std::remove_if(sends.begin(), sends.end(), [](time_t t) { return t + 3600 <= Anope::CurTime; }), sends.end());
+		if ((!sends.empty() && sends.back() + 60 > Anope::CurTime) || sends.size() >= 5)
+		{
+			req->Refuse("second-factor", _("Password accepted, but too many sign-in codes were sent to this account lately. Please wait a while and try again, or connect from a place you've used before."));
+			return EVENT_STOP;
+		}
+
+		Pending p;
+		p.account = na->nick;
+		p.address = addr;
+		p.expires = Anope::CurTime + NEWPLACE_TIME;
+		p.emailed = true;
+		p.sent = Anope::CurTime;
+		p.code = Anope::Format("%06u", static_cast<unsigned>(Anope::RandomNumber()) % 1000000U);
+
+		Anope::map<Anope::string> vars = {
+			{ "nick",    nc->display },
+			{ "code",    p.code },
+			{ "expiry",  Anope::Duration(NEWPLACE_TIME, nc) },
+			{ "address", addr },
+		};
+		bool sent;
+		if (signincode_ok)
+			sent = signincode.Send(nc, vars);
+		else
+			sent = Mail::Send(nc, "Your Northfire sign-in code",
+				"Hello,\n\nSomeone signed in to " + nc->display + " on Northfire IRC from a place we haven't seen before (" + addr + "), with the right password. "
+				"If it's you, send this on IRC to finish signing in:\n\n    /msg NickServ CODE " + p.code + "\n\nThe code works once, for 10 minutes.\n\n"
+				"If that wasn't you, don't send the code: nobody gets in without it. But they know your password, so change it now with /msg NickServ SET PASSWORD.\n\n"
+				"The Northfire IRC Network\nhttps://northfire.dev\n");
+
+		auto *ns = Config->GetClient("NickServ");
+		for (auto *other : nc->users)
+		{
+			if (ns)
+				other->SendMessage(ns, _("Someone is signing in to \002%s\002 with your password from a new place (%s). If it's you, the code is \002%s\002 (send \002/msg NickServ CODE %s\002 there). If it isn't, ignore it - nobody gets in without the code - and change your password with \002/msg NickServ SET PASSWORD\002."),
+					nc->display.c_str(), addr.c_str(), p.code.c_str(), p.code.c_str());
+			sent = true;
+		}
+
+		if (!sent)
+		{
+			Log(this) << "Could not send a new-place sign-in code for " << nc->display;
+			req->Refuse("second-factor", _("Password accepted, but you're signing in from a new place and the code email couldn't be sent. Please try again in a few minutes."));
+			return EVENT_STOP;
+		}
+
+		for (auto it = pending.begin(); it != pending.end();)
+			it = (it->address == p.address && it->account.equals_ci(p.account)) ? pending.erase(it) : std::next(it);
+		pending.push_back(p);
+		sends.push_back(Anope::CurTime);
+		Log(this) << "New-place sign-in code for " << nc->display << " sent (" << addr << ")";
+		req->Refuse("second-factor", held);
+		return EVENT_STOP;
 	}
 
 	void TwoStep(CommandSource &source, const std::vector<Anope::string> &params)
@@ -645,9 +876,10 @@ public:
 		, recovery(this, "nf_twostep_recovery")
 		, laststep(this, "nf_twostep_last")
 		, setup(this, "nf_twostep_setup")
+		, places(this, "nf_known_places")
 	{
 		this->SetAuthor("Kyle Bargman");
-		this->SetVersion("1.0");
+		this->SetVersion("1.1");
 		commandnscode.run = [this](CommandSource &source, const Anope::string &account, const Anope::string &code) { Code(source, account, code); };
 		commandns2fa.run = [this](CommandSource &source, const std::vector<Anope::string> &params) { TwoStep(source, params); };
 	}
@@ -656,7 +888,7 @@ public:
 	{
 		auto *key = secret.Get(na->nc);
 		if (!key)
-			return EVENT_CONTINUE;
+			return NewPlace(req, na);
 
 		/* Built by Kyle Bargman: a one-time login code from nf_forum (the forum's sign-in had the code) */
 		if (req->IsSecondFactorDone())
@@ -757,7 +989,14 @@ public:
 		/* Built by Kyle Bargman: SASL accepted the password and is waiting for the code */
 		for (const auto &p : pending)
 		{
-			if (p.address == u->ip.addr() && p.expires > Anope::CurTime && Anope::CurTime - (p.expires - PENDING_TIME) < 60)
+			if (p.emailed && p.address == u->ip.addr() && p.sent + 60 > Anope::CurTime)
+			{
+				auto *ns = Config->GetClient("NickServ");
+				if (ns)
+					u->SendMessage(ns, _("Your client's password was accepted for \002%s\002, but this is a new place for that account: we emailed a 6-digit code to its address. Send \002/msg NickServ CODE \037code\037\002 to finish signing in."), p.account.c_str());
+				break;
+			}
+			if (!p.emailed && p.address == u->ip.addr() && p.expires > Anope::CurTime && Anope::CurTime - (p.expires - PENDING_TIME) < 60)
 			{
 				auto *ns = Config->GetClient("NickServ");
 				if (ns)
@@ -770,6 +1009,39 @@ public:
 	void OnDelCore(NickCore *nc) override
 	{
 		wrong.erase(nc->display);
+		newplace_sends.erase(nc->display);
+	}
+
+	/* Built by Kyle Bargman: every sign-in remembers its place */
+	void OnUserLogin(User *u) override
+	{
+		if (u->Account() && u->server && !u->server->IsULined())
+			Remember(u->Account(), u->ip.addr());
+	}
+
+	void OnReload(Configuration::Conf &conf) override
+	{
+		const auto &block = conf.GetModule(this);
+		newplace = block.Get<bool>("newplace", "yes");
+		newplace_forget = block.Get<time_t>("newplace_forget", "180d");
+		if (newplace_forget <= 0)
+			newplace_forget = 180 * 86400;
+		newplace_routes.clear();
+		spacesepstream sep(block.Get<const Anope::string>("newplace_routes", "ns_identify ns_recover ns_group ns_sasl_plain"));
+		for (Anope::string r; sep.GetToken(r);)
+			newplace_routes.insert(r);
+
+		/* the email with the code (mail:signin_code); a plain one if it isn't configured */
+		try
+		{
+			signincode.Reload(conf);
+			signincode_ok = conf.GetBlock("mail").Get<bool>("usemail");
+		}
+		catch (const ConfigException &ex)
+		{
+			signincode_ok = false;
+			Log(this) << "No mail:signin_code template, sending plain emails: " << ex.GetReason();
+		}
 	}
 };
 

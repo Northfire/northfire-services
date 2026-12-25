@@ -200,7 +200,7 @@ jobs:
         repository: progval/irctest
 
     # Built by Kyle Bargman, 2026-11-22: irctest reads the version from "anope --version" expecting
-    # "Anope-2.1.x"; Northfire Services says "Northfire Services 1.4 (based on Anope 2.1.29)".
+    # "Anope-2.1.x"; Northfire Services says "Northfire Services 1.5 (based on Anope 2.1.29)".
     - name: Teach irctest the Northfire version text
       run: |-
         python3 - <<'PY'

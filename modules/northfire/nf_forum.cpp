@@ -53,6 +53,7 @@ namespace
 		ERR_BAD_CODE = RPC::ERR_CUSTOM_START + 7,
 		ERR_NO_CODE = RPC::ERR_CUSTOM_START + 8,
 		ERR_NOT_SENT = RPC::ERR_CUSTOM_START + 9,
+		ERR_UNCONFIRMED = RPC::ERR_CUSTOM_START + 10,  /* Built by Kyle Bargman: email not confirmed yet */
 	};
 
 	/* Built by Kyle Bargman, 2026-12-25: one outstanding forum sign-in code */
@@ -319,6 +320,11 @@ public:
 			request.Error(ERR_SUSPENDED, "Account suspended");
 			return true;
 		}
+		if (nc->HasExt("UNCONFIRMED"))
+		{
+			request.Error(ERR_UNCONFIRMED, "Account not confirmed yet");
+			return true;
+		}
 		auto *ns = Config->GetClient("NickServ");
 		const bool irc = via.equals_ci("irc");
 		if (!irc && !via.equals_ci("email"))
@@ -429,6 +435,11 @@ public:
 		if (nc->HasExt("NS_SUSPENDED"))
 		{
 			request.Error(ERR_SUSPENDED, "Account suspended");
+			return true;
+		}
+		if (nc->HasExt("UNCONFIRMED"))
+		{
+			request.Error(ERR_UNCONFIRMED, "Account not confirmed yet");
 			return true;
 		}
 		Log(LOG_NORMAL, "forum") << "Forum sign-in code used for " << nc->display;

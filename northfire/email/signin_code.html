@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- Northfire Services email (signin_code). Built by Kyle Bargman, 2026-12-25. -->
+<html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Your Northfire sign-in code</title>
+  </head>
+  <body style="background-color: #0b0b0b; color: #cfcfcf; font-family: Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; margin: 0; padding: 16px">
+    <div style="background: #151515; border: 1px solid #2a2a2a; border-radius: 8px; margin: 0 auto; max-width: 600px; padding: 24px">
+      <div align="center" style="margin-bottom: 8px">
+        <img src="https://northfire.dev/images/northfiress.png" width="197" height="116" alt="Northfire">
+      </div>
+      <p>Hello,</p>
+      <p>Someone signed in to <strong style="color: #fff">{nick.html}</strong> on Northfire IRC from a place we haven't seen before ({address.html}), with the right password. If it's you, send this on IRC to finish signing in:</p>
+      <p style="background: #0b0b0b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 12px 16px; text-align: center"><code style="color: #ffb38a; font-family: Menlo, Consolas, monospace; font-size: 20px">/msg NickServ CODE {code.html}</code></p>
+      <p>The code works once, for {expiry.html}. After that, that place is remembered and won't need a code.</p>
+      <p>If that wasn't you, don't send the code: nobody gets in without it. But they know your password, so change it now with <code style="color: #ffb38a">/msg NickServ SET PASSWORD</code>.</p>
+      <p style="margin-bottom: 0">The Northfire IRC Network<br><a href="https://northfire.dev" style="color: #e8a87c">northfire.dev</a></p>
+    </div>
+    <div style="color: #6f6f6f; font-size: 12px; margin-top: 24px; text-align: center">
+      This email was sent because someone signed in to {nick.html} on Northfire IRC from a new place.
+    </div>
+  </body>
+</html>

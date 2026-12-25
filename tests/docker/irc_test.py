@@ -19,8 +19,8 @@ PASSED = []
 
 
 class Client:
-    def __init__(self, nick, tls=True, sasl=None, cert=None, external=False):
-        raw = socket.create_connection((HOST, 6697 if tls else 6667), timeout=10)
+    def __init__(self, nick, tls=True, sasl=None, cert=None, external=False, host=None):
+        raw = socket.create_connection((host or HOST, 6697 if tls else 6667), timeout=10)
         if tls:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
@@ -120,15 +120,27 @@ def ok(name):
     print("  ok -", name, flush=True)
 
 
-def register(nick, password):
+def confirm_registration(c, nick):
+    """Registering needs the emailed code (registration = "mail"). Built by Kyle Bargman, 2026-12-25"""
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if f"Thanks for registering {nick} on Northfire" in b]
+    assert blocks, f"no registration email for {nick}"
+    m = re.search(r"CONFIRM REGISTER (\S+)", blocks[-1])
+    assert m, blocks[-1][-600:]
+    c.ns(f"CONFIRM REGISTER {m.group(1)}", r"confirmed|Your email address")
+
+
+def register(nick, password, confirm=True):
     c = Client(nick)
     c.ns(f"REGISTER {password} {nick.lower()}@test.local", r"\bregistered\b")
+    if confirm:
+        confirm_registration(c, nick)
     c.quit()
 
 
 def oper():
     c = Client("testoper")
-    c.ns("REGISTER operpass1234 oper@test.local", r"registered|already")
+    if "already" not in c.ns("REGISTER operpass1234 oper@test.local", r"registered|already"):
+        confirm_registration(c, "testoper")
     c.ns("IDENTIFY operpass1234", r"Password accepted|already identified")
     c.send("OPER testoper testoperpass")
     c.wait(r" 381 ")
@@ -361,6 +373,11 @@ def test_security():
     ok("...and emailed to the account's address")
 
     a.ns("SET EMAIL hank2@test.local", r"changed|set to|confirm")
+    # Built by Kyle Bargman, 2026-12-25: with registration = "mail", the new address confirms the change first
+    blocks = [x for x in re.split(r"(?=From: )", mail_log()) if "to hank2@test.local. To confirm" in x]
+    assert blocks, mail_log()[-600:]
+    ok("an email change waits for the code sent to the new address")
+    a.ns("CONFIRM EMAIL " + re.search(r"CONFIRM EMAIL (\S+)", blocks[-1]).group(1), r"changed|confirmed")
     note = " ".join(b.notices_from("NickServ", 3))
     assert "email address" in note and "hank@test.local" in note and "hank2@test.local" in note, note
     mails = mail_log()
@@ -525,6 +542,7 @@ def test_passpolicy():
     c.ns("REGISTER s1x7q kira@test.local", r"too short")
     ok("...and one that's too short")
     c.ns("REGISTER violet-river-29 kira@test.local", r"\bregistered\b")
+    confirm_registration(c, "Kira")
     ok("a good password registers")
     c.ns("SET PASSWORD qwertyuiop", r"most common")
     ok("SET PASSWORD refuses a common one too")
@@ -690,6 +708,96 @@ def test_forumcode():
     st, r = rpc("northfire.checkCode", ["Mira", "123456"], token="wrongtoken")
     assert "error" in r, r
     ok("only the forum's token may ask")
+
+
+def place_code(account):
+    """The newest new-place sign-in code emailed to an account. Built by Kyle Bargman, 2026-12-25"""
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if f"Someone signed in to {account} on Northfire IRC" in b]
+    assert blocks, f"no new-place email for {account}"
+    m = re.search(r"NickServ CODE (\d{6})", blocks[-1])
+    assert m, blocks[-1][-800:]
+    return m.group(1), blocks[-1]
+
+
+def test_registration():
+    """registration = "mail": a new account confirms its email (owner, 2026-12-25). Built by Kyle Bargman"""
+    print("registration by email:")
+    c = Client("Rhea")
+    line = c.ns("REGISTER birch-coast-52 rhea@test.local", r"\bregistered\b")
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if "Thanks for registering Rhea on Northfire" in b]
+    assert blocks and "Anope" not in blocks[-1], blocks[-1:] 
+    ok("REGISTER emails a confirmation code, in the Northfire email")
+    c.quit()
+    s = Client("Rhea2", sasl=("Rhea", "birch-coast-52"))
+    assert s.sasl_result != "903", s.sasl_result
+    s.quit()
+    st, r = rpc("northfire.sendCode", ["Rhea", "email"])
+    assert r.get("error", {}).get("code") == -32089, r
+    ok("until it is confirmed: no SASL sign-in, no forum codes")
+    c = Client("Rhea")
+    c.ns("IDENTIFY birch-coast-52", r"Password accepted|recognized")
+    confirm_registration(c, "Rhea")
+    c.quit()
+    s = Client("Rhea3", sasl=("Rhea", "birch-coast-52"))
+    assert s.sasl_result == "903", s.sasl_result
+    s.quit()
+    ok("CONFIRM REGISTER with the emailed code, then SASL works")
+
+
+def test_newplace():
+    """nf_twostep: a password sign-in from a new place needs the emailed code (owner, 2026-12-25). Built by Kyle Bargman"""
+    print("new-place sign-in codes:")
+    away = socket.gethostbyname(socket.gethostname())
+    assert away.split(".")[:3] != ["127", "0", "0"], away
+    register("Pia", "maple-ridge-73")  # from 127.0.0.1: that place is remembered
+    home = Client("PiaHome")
+    home.ns("IDENTIFY Pia maple-ridge-73", r"Password accepted")
+    ok("the place an account registered from signs in with just the password")
+
+    a = Client("PiaAway", host=away)
+    a.ns("IDENTIFY Pia maple-ridge-73", r"hasn't used before.*emailed")
+    code, mail = place_code("Pia")
+    assert "Anope" not in mail and away in mail and "Your Northfire sign-in code" in mail, mail[-800:]
+    ok("from a new place the password is held, and a code is emailed (Northfire email, with the address)")
+    note = " ".join(home.notices_from("NickServ", 2))
+    assert code in note and "new place" in note, note
+    ok("...and sent to the account's other signed-in connections")
+    a.send("WHOIS PiaAway")
+    who = " ".join(l for l in a.lines(2))
+    assert " 330 " not in who, who
+    ok("not signed in before the code")
+    wrong = "000000" if code != "000000" else "111111"
+    a.ns(f"CODE {wrong}", r"isn't right")
+    ok("a wrong code is refused")
+    a.ns(f"CODE {code}", r"Code accepted")
+    ok("the right code signs in")
+    a.quit()
+    b = Client("PiaAway2", host=away)
+    b.ns("IDENTIFY Pia maple-ridge-73", r"Password accepted")
+    ok("...and that place is remembered: no code the next time")
+    b.quit()
+    home.quit()
+
+    register("Quin", "harbor-fig-28")
+    s = Client("QuinAway", sasl=("Quin", "harbor-fig-28"), host=away)
+    assert s.sasl_result != "903", s.sasl_result
+    s.ns("HELP CODE", r"CODE|code")  # NickServ is reachable while signed out
+    code, _ = place_code("Quin")
+    s.ns(f"CODE {code}", r"Code accepted")
+    ok("SASL from a new place waits for the emailed code too, then CODE signs in")
+    s.quit()
+
+    register("Rafe", "copper-dune-64")
+    r = Client("RafeAway", host=away)
+    r.ns("IDENTIFY Rafe copper-dune-64", r"emailed")
+    code, _ = place_code("Rafe")
+    wrong = "000000" if code != "000000" else "111111"
+    r.ns(f"CODE {wrong}", r"isn't right")
+    r.ns(f"CODE {wrong}", r"isn't right")
+    r.ns(f"CODE {wrong}", r"no longer works")
+    r.ns(f"CODE {code}", r"no sign-in waiting|There is no")
+    ok("three wrong codes void it, even the right one after")
+    r.quit()
 
 
 if __name__ == "__main__":

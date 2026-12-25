@@ -79,6 +79,13 @@ ANOPE = [
      '\t\tsubject = "Your Northfire forum sign-in code"\n'
      '\t\tmessage\n\t\t{\n\t\t\tfile = "email/northfire/forum_code.txt"\n\t\t}\n'
      '\t\tmessage\n\t\t{\n\t\t\tcontent_type = "text/html; charset=UTF-8"\n\t\t\tfile = "email/northfire/forum_code.html"\n\t\t}\n'
+     '\t}\n\n'
+     # The email with a code for an IRC sign-in from a new place (nf_twostep, 2026-12-25)
+     '\t/* Northfire: the email with a code for an IRC sign-in from a new place (nf_twostep). */\n'
+     '\tsignin_code\n\t{\n'
+     '\t\tsubject = "Your Northfire sign-in code"\n'
+     '\t\tmessage\n\t\t{\n\t\t\tfile = "email/northfire/signin_code.txt"\n\t\t}\n'
+     '\t\tmessage\n\t\t{\n\t\t\tcontent_type = "text/html; charset=UTF-8"\n\t\t\tfile = "email/northfire/signin_code.html"\n\t\t}\n'
      '\t}\n}\n'),
 ]
 
@@ -92,8 +99,8 @@ SUBS = {
         ('\tdefaults = "autoop hide_email hide_mask memo_receive memo_signon ns_private protect"',
          '\tdefaults = "autoop hide_email hide_mask memo_receive memo_signon ns_private"'),
         ('\texpire = 1y', '\texpire = 90d'),
-        # As on the network today: registering needs no confirmation code
-        ('\tregistration = "code"', '\tregistration = "none"'),
+        # Registering needs the code emailed to the new account (owner, 2026-12-25)
+        ('\tregistration = "code"', '\tregistration = "mail"'),
         # Needs C++20 time zones (not in Debian 12's compiler)
         ('module { name = "ns_set_timezone" }', '#module { name = "ns_set_timezone" }'),
     ],
