@@ -713,7 +713,7 @@ def test_forumcode():
 
 def place_code(account):
     """The newest new-place sign-in code emailed to an account. Built by Kyle Bargman, 2026-12-25"""
-    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if f"Someone signed in to {account} on Northfire IRC" in b]
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if f"Someone signed in to {account} on Northfire from" in b]
     assert blocks, f"no new-place email for {account}"
     m = re.search(r"NickServ CODE (\d{6})", blocks[-1])
     assert m, blocks[-1][-800:]
@@ -887,6 +887,86 @@ def test_signin():
     ok("a made-up id does nothing")
     other.quit()
     p.quit()
+
+
+def signup_code(account):
+    """The newest account confirmation code emailed for an account (nf_signup). Built by Kyle Bargman, link@northfire.org, 2026-12-27"""
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if f"To finish making your account {account}," in b]
+    assert blocks, mail_log()[-800:]
+    m = re.search(r"\n\s+(\d{6})\s*\n", blocks[-1])
+    assert m, blocks[-1][-800:]
+    return m.group(1), blocks[-1]
+
+
+def test_signup():
+    """nf_signup: making an account from the Northfire app, confirmed by email first. Built by Kyle Bargman, link@northfire.org, 2026-12-27"""
+    print("sign-up from the app:")
+    base = -32099 + 20  # RPC::ERR_CUSTOM_START + 20 (nf_signup)
+    E = {n: base + i for i, n in enumerate(["NICK_TAKEN", "NICK_BAD", "EMAIL_BAD", "EMAIL_USED", "PASSWORD_BAD",
+                                             "TOO_MANY", "NOT_SENT", "NO_SIGNUP", "BAD_CODE", "CLOSED"])}
+    st, r = rpc("northfire.signupStart", ["Wren", "silver-fjord-81", "wren@test.local", "203.0.113.7"])
+    assert r.get("result", {}).get("account") == "Wren", r
+    code, mail = signup_code("Wren")
+    assert "Confirm your Northfire account" in mail and "Anope" not in mail, mail[-600:]
+    ok("signupStart makes the account and emails a 6-digit code, in the Northfire email")
+    s = Client("Wren1", sasl=("Wren", "silver-fjord-81"))
+    assert s.sasl_result != "903", s.sasl_result
+    s.quit()
+    ok("no signing in before the email is confirmed")
+    wrong = "000000" if code != "000000" else "111111"
+    st, r = rpc("northfire.signupConfirm", ["Wren", wrong])
+    assert r.get("error", {}).get("code") == E["BAD_CODE"], r
+    st, r = rpc("northfire.signupConfirm", ["wren", code])
+    assert r.get("result", {}).get("account") == "Wren", r
+    s = Client("Wren2", sasl=("Wren", "silver-fjord-81"))
+    assert s.sasl_result == "903", s.sasl_result
+    s.quit()
+    ok("a wrong code is refused; the right one confirms it, and then SASL works")
+    st, r = rpc("northfire.signupConfirm", ["Wren", code])
+    assert r.get("error", {}).get("code") == E["NO_SIGNUP"], r
+    ok("a confirmed account can't be confirmed again")
+
+    st, r = rpc("northfire.signupStart", ["wren", "another-pass-77", "other@test.local", ""])
+    assert r.get("error", {}).get("code") == E["NICK_TAKEN"], r
+    st, r = rpc("northfire.signupStart", ["NickServ", "another-pass-77", "other@test.local", ""])
+    assert r.get("error", {}).get("code") == E["NICK_BAD"], r
+    st, r = rpc("northfire.signupStart", ["Guest12345", "another-pass-77", "other@test.local", ""])
+    assert r.get("error", {}).get("code") == E["NICK_BAD"], r
+    st, r = rpc("northfire.signupStart", ["Bad Name", "another-pass-77", "other@test.local", ""])
+    assert r.get("error", {}).get("code") == E["NICK_BAD"], r
+    ok("taken, service, guest and broken names are refused")
+    st, r = rpc("northfire.signupStart", ["Yara", "another-pass-77", "not-an-email", ""])
+    assert r.get("error", {}).get("code") == E["EMAIL_BAD"], r
+    st, r = rpc("northfire.signupStart", ["Yara", "short", "yara@test.local", ""])
+    assert r.get("error", {}).get("code") == E["PASSWORD_BAD"], r
+    ok("a broken email or a short password is refused")
+    for n in ("Yara", "Zed"):
+        st, r = rpc("northfire.signupStart", [n, "another-pass-77", "shared@test.local", ""])
+        assert r.get("result", {}).get("account") == n, r
+    st, r = rpc("northfire.signupStart", ["Quill", "another-pass-77", "SHARED@test.local", ""])
+    assert r.get("error", {}).get("code") == E["EMAIL_USED"], r
+    ok("at most two accounts per email address")
+
+    st, r = rpc("northfire.signupResend", ["Yara"])
+    assert r.get("error", {}).get("code") == E["TOO_MANY"], r
+    ok("a new code at most once a minute")
+    first, _ = signup_code("Zed")
+    for i in range(3):
+        st, r = rpc("northfire.signupConfirm", ["Zed", "999999" if first != "999999" else "888888"])
+    assert "new one" in r.get("error", {}).get("message", ""), r
+    st, r = rpc("northfire.signupConfirm", ["Zed", first])
+    assert r.get("error", {}).get("code") == E["BAD_CODE"], r
+    ok("three wrong codes void the code")
+
+    for n in ("Ash1", "Ash2", "Ash3"):
+        st, r = rpc("northfire.signupStart", [n, "another-pass-77", f"{n}@test.local", "198.51.100.9"])
+        assert r.get("result", {}).get("account") == n, r
+    st, r = rpc("northfire.signupStart", ["Ash4", "another-pass-77", "ash4@test.local", "198.51.100.9"])
+    assert r.get("error", {}).get("code") == E["TOO_MANY"], r
+    ok("at most three accounts an hour from one address")
+    st, r = rpc("northfire.signupStart", ["Ash5", "another-pass-77", "ash5@test.local", ""], token="wrongtoken")
+    assert st != 200 or "error" in r, r
+    ok("the relay's token is needed")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+Hello,
+
+Welcome to Northfire! To finish making your account {nick}, enter this code where Northfire asks for it:
+
+    {code}
+
+The account waits {expiry} for it; after that it goes away and the name is free again.
+
+If you didn't make this account, ignore this email: nobody can sign in to it without the code.
+
+(Made it with another IRC program? Send /msg NickServ CONFIRM REGISTER {code} instead.)
+
+Northfire
+https://northfire.chat
