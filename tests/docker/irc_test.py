@@ -19,8 +19,9 @@ PASSED = []
 
 
 class Client:
-    def __init__(self, nick, tls=True, sasl=None, cert=None, external=False, host=None):
-        raw = socket.create_connection((host or HOST, 6697 if tls else 6667), timeout=10)
+    def __init__(self, nick, tls=True, sasl=None, cert=None, external=False, host=None, source=None):
+        raw = socket.create_connection((host or HOST, 6697 if tls else 6667), timeout=10,
+                                       source_address=(source, 0) if source else None)
         if tls:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
@@ -777,6 +778,10 @@ def test_newplace():
     ok("...and that place is remembered: no code the next time")
     b.quit()
     home.quit()
+    n = Client("PiaNextDoor", source="127.0.0.2")
+    n.ns("IDENTIFY Pia maple-ridge-73", r"Password accepted")
+    ok("another address in a known place's /24 signs in without a code (places are networks, not text)")
+    n.quit()
 
     register("Quin", "harbor-fig-28")
     s = Client("QuinAway", sasl=("Quin", "harbor-fig-28"), host=away)

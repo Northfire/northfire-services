@@ -260,6 +260,19 @@ namespace
 		cidr c(addr, v6 ? 48 : 24);
 		return c.valid() ? c.mask() : addr;
 	}
+
+	/* Built by Kyle Bargman, link@northfire.org, 2026-12-27: is addr in the stored place?
+	 * A place is kept as "<the address it was first seen from>/24" (cidr::mask keeps
+	 * the address as given), so it is compared as a network, never as text:
+	 * 203.0.113.10 is in 203.0.113.148/24. */
+	bool InPlace(const Anope::string &stored, const Anope::string &addr)
+	{
+		cidr c(stored);
+		sockaddrs a(addr);
+		if (c.valid() && a.valid())
+			return c.match(a);
+		return stored == PlaceOf(addr);
+	}
 }
 
 class NFTwoStep;
@@ -599,7 +612,7 @@ class NFTwoStep final
 					continue;
 				const auto when = Anope::Convert<time_t>(tok.substr(colon + 1), 0);
 				const auto pl = tok.substr(0, colon);
-				if (pl != place && when + newplace_forget > Anope::CurTime)
+				if (!InPlace(pl, addr) && when + newplace_forget > Anope::CurTime)
 					list.emplace_back(pl, when);
 			}
 		}
@@ -619,7 +632,6 @@ class NFTwoStep final
 		auto *p = places.Get(nc);
 		if (!p || p->empty())
 			return -1;
-		const auto place = PlaceOf(addr);
 		bool any = false;
 		spacesepstream sep(*p);
 		for (Anope::string tok; sep.GetToken(tok);)
@@ -630,7 +642,7 @@ class NFTwoStep final
 			if (Anope::Convert<time_t>(tok.substr(colon + 1), 0) + newplace_forget <= Anope::CurTime)
 				continue;
 			any = true;
-			if (tok.substr(0, colon) == place)
+			if (InPlace(tok.substr(0, colon), addr))
 				return 1;
 		}
 		return any ? 0 : -1;
