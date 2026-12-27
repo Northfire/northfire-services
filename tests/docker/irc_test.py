@@ -800,6 +800,90 @@ def test_newplace():
     r.quit()
 
 
+def qr_computer(nick):
+    """A new computer that starts SASL NORTHFIRE-QR and waits; returns (connection, request id). Built by Kyle Bargman, link@northfire.org, 2026-12-27"""
+    c = Client.__new__(Client)
+    raw = socket.create_connection((HOST, 6697), timeout=10)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    c.s, c.buf, c.nick, c.sasl_result = ctx.wrap_socket(raw), b"", nick, None
+    c.send("CAP REQ :sasl")
+    c.send(f"NICK {nick}")
+    c.send(f"USER {nick.lower()} 0 * :test")
+    c.wait(r" CAP .* ACK ")
+    c.send("AUTHENTICATE NORTHFIRE-QR")
+    line = c.wait(r"^AUTHENTICATE ")
+    rid = base64.b64decode(line.split()[1]).decode()
+    assert re.fullmatch(r"[0-9a-f]{32}", rid), line
+    return c, rid
+
+
+def test_signin():
+    """nf_signin: device tokens and QR sign-in. Built by Kyle Bargman, link@northfire.org, 2026-12-27"""
+    print("sign-in tokens and QR sign-in:")
+    register("Tia", "willow-brook-52")
+    p = Client("TiaPhone")
+    p.ns("IDENTIFY Tia willow-brook-52", r"Password accepted")
+    line = p.ns("TOKEN NEW Kitchen laptop", r"nfdev:")
+    tok = re.search(r"(nfdev:[0-9a-f]{8}\.[0-9a-f]{48})", line).group(1)
+    tid = tok[6:14]
+    ok("TOKEN NEW gives a token, shown once")
+    a = Client("TiaLaptop", sasl=("Tia", tok))
+    assert a.sasl_result == "903", a.sasl_result
+    ok("SASL with the token signs in")
+    a.quit()
+    b = Client("TiaOther")
+    b.ns(f"IDENTIFY Tia {tok}", r"Password accepted")
+    ok("IDENTIFY with the token works too, and again (it isn't one-time)")
+    b.quit()
+    line = p.ns("TOKEN LIST", rf"TOKEN {tid} ")
+    assert "Kitchen laptop" in line, line
+    ok("TOKEN LIST shows it with its label")
+    bad = tok[:-4] + ("0000" if not tok.endswith("0000") else "1111")
+    c = Client("TiaBad", sasl=("Tia", bad))
+    assert c.sasl_result == "904", c.sasl_result
+    c.quit()
+    ok("a wrong secret is refused")
+    p.ns(f"TOKEN DEL {tid}", r"was removed")
+    c = Client("TiaGone", sasl=("Tia", tok))
+    assert c.sasl_result == "904", c.sasl_result
+    c.quit()
+    ok("TOKEN DEL stops it working")
+    s = Client("TiaNobody")
+    s.ns("TOKEN NEW", r"must be logged into an account")
+    s.quit()
+    ok("TOKEN needs you signed in")
+
+    other = Client("TiaDesk")
+    other.ns("IDENTIFY Tia willow-brook-52", r"Password accepted")
+    comp, rid = qr_computer("TiaNew")
+    p.ns(f"QRLOGIN INFO {rid}", rf"QRLOGIN {rid} WAITING 127\.0\.0\.1")
+    ok("the computer gets a request id; QRLOGIN INFO shows where it is")
+    p.ns(f"QRLOGIN APPROVE {rid}", rf"QRLOGIN {rid} APPROVED Tia")
+    comp.wait(r" 903 ")
+    comp.send("CAP END")
+    comp.wait(r" 001 ")
+    comp.send("WHOIS TiaNew")
+    comp.wait(r" 330 .*Tia")
+    ok("APPROVE signs the computer in")
+    note = " ".join(other.notices_from("NickServ", 2))
+    assert "by QR code" in note, note
+    ok("...and the account's other connections are told")
+    p.ns(f"QRLOGIN APPROVE {rid}", rf"QRLOGIN {rid} EXPIRED")
+    ok("a request id works once")
+    comp.quit()
+    comp, rid = qr_computer("TiaNew2")
+    p.ns(f"QRLOGIN DENY {rid}", rf"QRLOGIN {rid} DENIED")
+    comp.wait(r" 904 ")
+    comp.quit()
+    ok("DENY refuses the computer")
+    p.ns("QRLOGIN APPROVE " + "ab" * 16, r"EXPIRED")
+    ok("a made-up id does nothing")
+    other.quit()
+    p.quit()
+
+
 if __name__ == "__main__":
     for name in sys.argv[1:]:
         globals()["test_" + name.replace("-", "_")]()

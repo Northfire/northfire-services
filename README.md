@@ -34,6 +34,12 @@ Stock Anope disconnects someone after a few wrong passwords in one session, but 
 - `/msg NickServ SESSIONS` lists every connection signed in to your account, and the addresses you've signed in from lately.
 - `SIGNOUT <nick>` or `SIGNOUT ALL` signs your other connections out. `ALL` also forgets the remembered addresses, so they lose their exemption from the lockouts.
 
+**Sign-in tokens and QR sign-in** ([nf_signin](modules/northfire/nf_signin.cpp))
+
+- `/msg NickServ TOKEN NEW [label]` gives a token for one device (`nfdev:<id>.<secret>`, shown once). An app keeps it and uses it as the password (SASL PLAIN or IDENTIFY), so it never has to keep the real password. Only a SHA-256 of the secret is stored. A token counts as the second step, because it was made by a connection that had already passed it.
+- `TOKEN LIST` shows your tokens (label, made, last used) and `TOKEN DEL <id|ALL>` stops them working. There are at most 20 per account; a new one replaces the one used longest ago. A token unused for 90 days stops working.
+- A new computer can sign in without typing the password. It starts SASL with the mechanism `NORTHFIRE-QR`, gets a request id back and shows it as a QR code. A phone that is already signed in scans it, checks where the computer is (`QRLOGIN INFO <id>`), then sends `QRLOGIN APPROVE <id>` or `DENY`. An id works once and lasts about a minute (the SASL session's lifetime). Each address can have at most 3 waiting. The account's other connections are told when a computer is signed in this way.
+
 **No weak passwords** ([nf_passpolicy](modules/northfire/nf_passpolicy.cpp))
 
 - `REGISTER`, `SET PASSWORD` and `SASET PASSWORD` refuse a password that's shorter than 8 characters, has the nick in it, or is one of the 100,000 passwords most seen in breaches.
