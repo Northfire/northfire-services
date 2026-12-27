@@ -1,12 +1,14 @@
 Hello,
 
-Someone signed in to {nick} on Northfire IRC from a place we haven't seen before ({address}), with the right password. If it's you, send this on IRC to finish signing in:
+Someone signed in to {nick} on Northfire from a place we haven't seen before ({address}), with the right password. If it's you, enter this code where Northfire asks for it:
 
-    /msg NickServ CODE {code}
+    {code}
 
 The code works once, for {expiry}. After that, that place is remembered and won't need a code.
 
-If that wasn't you, don't send the code: nobody gets in without it. But they know your password, so change it now with /msg NickServ SET PASSWORD.
+If that wasn't you, don't use the code: nobody gets in without it. But they know your password, so change it now.
 
-The Northfire IRC Network
-https://northfire.dev
+(Signing in with another IRC program? Send /msg NickServ CODE {code} instead. To change your password there: /msg NickServ SET PASSWORD.)
+
+Northfire
+https://northfire.chat
