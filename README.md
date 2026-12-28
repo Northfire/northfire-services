@@ -48,7 +48,8 @@ Stock Anope disconnects someone after a few wrong passwords in one session, but 
 
 **The forums and IRC** ([nf_forum](modules/northfire/nf_forum.cpp))
 
-- **One-click chat.** For a member it has already signed in, the forum asks for a one-time login code (`northfire.loginToken`). The web chat signs in with it as the password (`nftoken:...`, by SASL or IDENTIFY). A code works once, for one account, for 60 seconds, and counts as the second step, because the forum already asked for the two-step code.
+- **One-click chat.** The forum asks for a one-time login code (`northfire.loginToken <account> [2fa]`). The web chat signs in with it as the password (`nftoken:...`, by SASL or IDENTIFY). A code works once, for one account, for 60 seconds. It counts as the second step only when it was asked for with `2fa`, which the relay sends when the caller checked one (a forum session signed in with a passkey, or the Zelda forum's password and two-step check in the same call); otherwise an account with two-step sign-in still sends `NickServ CODE`.
+- **Forum sign-in codes** (`northfire.sendCode`, `northfire.checkCode`): one code at a time, one a minute, five an hour and ten a day per account; ten wrong codes in a day lock the account's forum codes for the rest of that day.
 - `northfire.announce` posts a new forum topic in a channel (only the channels in `announce`), `northfire.notify` sends a forum mention to the member (a notice, or a memo when they're away), `northfire.online` lists who's in a public channel, and `northfire.account` gives an account's primary nick and whether it's suspended.
 - `/msg NickServ FORUM [nick]` gives the link to a member's forum page.
 

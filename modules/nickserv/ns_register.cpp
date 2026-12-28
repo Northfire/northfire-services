@@ -32,6 +32,11 @@ namespace
 	{
 		return Config->GetModule(owner).Get<time_t>("unconfirmedexpire", "1d");
 	}
+
+	/* Northfire: wrong CONFIRM REGISTER codes per account (lower case); five void the code, and RESEND
+	 * mails a new one. In memory only. Built by Kyle Bargman, link@northfire.org, 2026-12-28 */
+	const unsigned CONFIRM_TRIES = 5;
+	std::map<Anope::string, unsigned> confirm_tries;
 }
 
 static Mail::Template regemail("registration");
@@ -291,8 +296,19 @@ public:
 		if (!code.empty())
 		{
 			auto *passcode = nc->GetExt<Anope::string>("passcode");
-			if (passcode && !code.equals_cs(*passcode))
+			if (passcode && !Anope::TimingSafeEquals(code, *passcode))
 			{
+				/* Northfire: a few tries, then the code is void (Kyle Bargman, link@northfire.org, 2026-12-28) */
+				const auto lower = nc->display.lower();
+				if (++confirm_tries[lower] >= CONFIRM_TRIES)
+				{
+					confirm_tries.erase(lower);
+					nc->Shrink<Anope::string>("passcode");
+					Log(LOG_COMMAND, source, this) << "and gave too many wrong codes for " << nc->display << ": the code is void";
+					source.Reply(_("Too many wrong codes: the code for %s no longer works. Use \002RESEND\002 to get a new one by email."),
+						na->nick.c_str());
+					return;
+				}
 				source.Reply(_("The registration confirmation code you specified for %s is incorrect."),
 					na->nick.c_str());
 				return;
@@ -305,6 +321,7 @@ public:
 			}
 		}
 
+		confirm_tries.erase(nc->display.lower());
 		nc->Shrink<Anope::string>("passcode");
 		nc->Shrink<bool>("UNCONFIRMED");
 

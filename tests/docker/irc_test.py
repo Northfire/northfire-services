@@ -577,8 +577,13 @@ def test_forum():
     b.quit()
     st, r = rpc("northfire.loginToken", ["Jo"])  # Jo has two-step sign-in on (twostep test)
     j = Client("JoForum", sasl=("Jo", r["result"]["token"]))
+    assert j.sasl_result != "903", j.sasl_result
+    j.quit()
+    ok("a code minted without 2fa doesn't get round two-step sign-in")  # Kyle Bargman, link@northfire.org, 2026-12-28
+    st, r = rpc("northfire.loginToken", ["Jo", "2fa"])
+    j = Client("JoForum2", sasl=("Jo", r["result"]["token"]))
     assert j.sasl_result == "903", j.sasl_result
-    ok("a code counts as the second step (the forum asked for the two-step code)")
+    ok("a code minted with 2fa counts as the second step (the caller checked a passkey or the two-step code)")
     j.quit()
     st, r = rpc("northfire.loginToken", ["nobody-here"])
     assert "error" in r, r
@@ -592,7 +597,11 @@ def test_forum():
     ok("northfire.notify reaches the account on IRC")
     a.send("JOIN #Northfire")
     a.wait(r" 366 ")
-    st, r = rpc("northfire.online", ["#Northfire"])
+    for _ in range(30):  # services may see the JOIN a moment after the client does (Kyle Bargman, link@northfire.org, 2026-12-28)
+        st, r = rpc("northfire.online", ["#Northfire"])
+        if "Lena" in r.get("result", {}).get("nicks", []):
+            break
+        time.sleep(0.1)
     assert "Lena" in r.get("result", {}).get("nicks", []), r
     ok("northfire.online lists who's in a public channel")
     a.send("JOIN #hidden")
@@ -743,6 +752,18 @@ def test_registration():
     assert s.sasl_result == "903", s.sasl_result
     s.quit()
     ok("CONFIRM REGISTER with the emailed code, then SASL works")
+
+    # Kyle Bargman, link@northfire.org, 2026-12-28: wrong CONFIRM codes are counted
+    c = Client("Sage")
+    c.ns("REGISTER pine-meadow-93 sage@test.local", r"\bregistered\b")
+    blocks = [b for b in re.split(r"(?=From: )", mail_log()) if "Thanks for registering Sage on Northfire" in b]
+    code = re.search(r"CONFIRM REGISTER (\S+)", blocks[-1]).group(1)
+    for _ in range(4):
+        c.ns("CONFIRM REGISTER wrong-code-1", r"incorrect")
+    c.ns("CONFIRM REGISTER wrong-code-1", r"Too many wrong codes")
+    c.ns(f"CONFIRM REGISTER {code}", r"administrator|no longer")
+    c.quit()
+    ok("five wrong CONFIRM REGISTER codes void the code, even the right one after")
 
 
 def test_newplace():

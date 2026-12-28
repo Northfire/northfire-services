@@ -3,12 +3,19 @@
  *
  * Built by Kyle Bargman, 2026-11-22, for the Northfire IRC Network.
  *
- * One-click chat: the forum, for a member it has already signed in (with the
- * password, and the two-step code if the account uses one), asks for a one-time
- * login code (RPC northfire.loginToken). The browser hands it to the web chat,
- * which signs in with it as the password (SASL PLAIN or IDENTIFY), prefixed
- * "nftoken:". A code works once, for one account, for 60 seconds, and counts as
- * the second step (the forum checked it). Codes live in memory only.
+ * One-click chat: a trusted caller (the relay, nf-anope-rpcd) asks for a one-time
+ * login code (RPC northfire.loginToken <account> [2fa]). The browser hands it to
+ * the web chat, which signs in with it as the password (SASL PLAIN or IDENTIFY),
+ * prefixed "nftoken:". A code works once, for one account, for 60 seconds. Codes
+ * live in memory only.
+ *
+ * Who asks (2026-12-28): the northfire.dev forum, only for a session that signed
+ * in with a passkey, and the Zelda Community forum, only in the same relay call
+ * that checked the member's password (and two-step code). Those pass "2fa": the
+ * caller checked a second step, so the code counts as the second step too. A code
+ * minted without "2fa" signs in only accounts without two-step sign-in; an account
+ * with it must still send NickServ CODE (nf_twostep). Built by Kyle Bargman,
+ * link@northfire.org.
  *
  * And for the forum, through the relay (nf-anope-rpcd):
  *   northfire.account  <account>          the primary nick (display), suspended or not
@@ -24,7 +31,10 @@
  * asks for a 6-digit code for an account, sent either as a NickServ notice to the
  * account's connections (only when it is signed in on IRC) or to its email. The code
  * works once, for 10 minutes; three wrong tries void it. One code per account at a
- * time, one send a minute and five an hour, so nobody can flood someone's IRC or inbox.
+ * time, one send a minute, five an hour and ten a day, so nobody can flood someone's
+ * IRC or inbox. Ten wrong codes in a day lock the account's forum codes (sending
+ * and checking) until a day after the first of them (2026-12-28), so codes can't be
+ * guessed slowly over many days.
  *
  *   module { name = "nf_forum"; forum_url = "https://northfire.dev/forums"; announce = "#Northfire"; }
  *
@@ -54,11 +64,15 @@ namespace
 		ERR_NO_CODE = RPC::ERR_CUSTOM_START + 8,
 		ERR_NOT_SENT = RPC::ERR_CUSTOM_START + 9,
 		ERR_UNCONFIRMED = RPC::ERR_CUSTOM_START + 10,  /* Built by Kyle Bargman: email not confirmed yet */
+		ERR_LOCKED = RPC::ERR_CUSTOM_START + 11,       /* Built by Kyle Bargman, link@northfire.org, 2026-12-28: daily caps */
 	};
 
 	/* Built by Kyle Bargman, 2026-12-25: one outstanding forum sign-in code */
 	const time_t SIGNIN_TIME = 600;
 	const unsigned SIGNIN_TRIES = 3;
+	const size_t SIGNIN_HOUR = 5;          /* sends an hour */
+	const size_t SIGNIN_DAY = 10;          /* sends a day (Kyle Bargman, link@northfire.org, 2026-12-28) */
+	const size_t SIGNIN_FAILS_DAY = 10;    /* wrong codes a day before the account's codes are locked */
 	struct SignInCode final
 	{
 		Anope::string account;  /* lower case */
@@ -67,19 +81,30 @@ namespace
 		unsigned tries;
 	};
 	std::vector<SignInCode> signin_codes;
-	std::map<Anope::string, std::vector<time_t>> signin_sends;  /* account (lower case) -> when codes were sent */
+	std::map<Anope::string, std::vector<time_t>> signin_sends;  /* account (lower case) -> when codes were sent (last day) */
+	std::map<Anope::string, std::vector<time_t>> signin_fails;  /* account (lower case) -> when wrong codes came (last day) */
 	Mail::Template forumcode("forum_code");
 	bool forumcode_ok = false;
 
 	void ExpireSignIn()
 	{
 		signin_codes.erase(std::remove_if(signin_codes.begin(), signin_codes.end(), [](const SignInCode &c) { return c.expires <= Anope::CurTime; }), signin_codes.end());
-		for (auto it = signin_sends.begin(); it != signin_sends.end();)
+		for (auto *m : { &signin_sends, &signin_fails })
 		{
-			auto &v = it->second;
-			v.erase(std::remove_if(v.begin(), v.end(), [](time_t t) { return t + 3600 <= Anope::CurTime; }), v.end());
-			it = v.empty() ? signin_sends.erase(it) : std::next(it);
+			for (auto it = m->begin(); it != m->end();)
+			{
+				auto &v = it->second;
+				v.erase(std::remove_if(v.begin(), v.end(), [](time_t t) { return t + 86400 <= Anope::CurTime; }), v.end());
+				it = v.empty() ? m->erase(it) : std::next(it);
+			}
 		}
+	}
+
+	/* Built by Kyle Bargman, link@northfire.org, 2026-12-28: too many wrong forum codes for this account today? */
+	bool SignInLocked(const Anope::string &lower)
+	{
+		auto it = signin_fails.find(lower);
+		return it != signin_fails.end() && it->second.size() >= SIGNIN_FAILS_DAY;
 	}
 
 	void ForgetSignIn(const Anope::string &lower)
@@ -93,6 +118,7 @@ namespace
 		Anope::string account;  /* lower case */
 		Anope::string code;
 		time_t expires;
+		bool second_factor;  /* Built by Kyle Bargman, link@northfire.org, 2026-12-28: the caller checked a second step */
 	};
 
 	std::vector<Token> tokens;
@@ -141,7 +167,8 @@ namespace
 	}
 }
 
-/* Built by Kyle Bargman: RPC northfire.loginToken <account> */
+/* Built by Kyle Bargman: RPC northfire.loginToken <account> [2fa]
+ * "2fa" (2026-12-28): the caller checked a second step (a passkey, or the account's two-step code) */
 class LoginTokenRPC final
 	: public RPC::Event
 {
@@ -173,9 +200,10 @@ public:
 		t.account = lower;
 		t.code = Anope::Random(43);  /* about 256 bits */
 		t.expires = Anope::CurTime + TOKEN_TIME;
+		t.second_factor = request.data.size() > 1 && request.data[1].equals_ci("2fa");
 		tokens.push_back(t);
 
-		Log(LOG_NORMAL, "forum") << "Forum asked for a one-time login code for " << nc->display;
+		Log(LOG_NORMAL, "forum") << "Forum asked for a one-time login code for " << nc->display << (t.second_factor ? " (second step checked)" : "");
 		request.Root()
 			.Reply("account", nc->display)
 			.Reply("token", TOKEN_PREFIX + t.code)
@@ -345,10 +373,21 @@ public:
 
 		ExpireSignIn();
 		const auto lower = nc->display.lower();
+		if (SignInLocked(lower))
+		{
+			request.Error(ERR_LOCKED, "Too many wrong codes today");
+			return true;
+		}
 		auto &sends = signin_sends[lower];
-		if ((!sends.empty() && sends.back() + 60 > Anope::CurTime) || sends.size() >= 5)
+		const auto hour = std::count_if(sends.begin(), sends.end(), [](time_t t) { return t + 3600 > Anope::CurTime; });
+		if ((!sends.empty() && sends.back() + 60 > Anope::CurTime) || static_cast<size_t>(hour) >= SIGNIN_HOUR)
 		{
 			request.Error(ERR_TOO_SOON, "Too many codes asked for");
+			return true;
+		}
+		if (sends.size() >= SIGNIN_DAY)
+		{
+			request.Error(ERR_LOCKED, "Too many codes asked for today");
 			return true;
 		}
 
@@ -414,6 +453,12 @@ public:
 		}
 		ExpireSignIn();
 		const auto lower = nc->display.lower();
+		if (SignInLocked(lower))
+		{
+			ForgetSignIn(lower);
+			request.Error(ERR_LOCKED, "Too many wrong codes today");
+			return true;
+		}
 		auto it = std::find_if(signin_codes.begin(), signin_codes.end(), [&](const SignInCode &c) { return c.account == lower; });
 		if (it == signin_codes.end())
 		{
@@ -422,7 +467,14 @@ public:
 		}
 		if (!Anope::TimingSafeEquals(it->code, request.data[1]))
 		{
-			if (++it->tries >= SIGNIN_TRIES)
+			signin_fails[lower].push_back(Anope::CurTime);
+			if (SignInLocked(lower))
+			{
+				signin_codes.erase(it);
+				Log(LOG_NORMAL, "forum") << "Forum sign-in codes locked for a day for " << nc->display << ": too many wrong codes";
+				request.Error(ERR_LOCKED, "Too many wrong codes today");
+			}
+			else if (++it->tries >= SIGNIN_TRIES)
 			{
 				signin_codes.erase(it);
 				request.Error(ERR_NO_CODE, "Too many wrong codes: ask for a new one");
@@ -513,7 +565,7 @@ public:
 		, commandnsforum(this)
 	{
 		this->SetAuthor("Kyle Bargman");
-		this->SetVersion("1.1");
+		this->SetVersion("1.2");
 	}
 
 	~NFForum() override
@@ -524,6 +576,8 @@ public:
 		for (auto &c : signin_codes)
 			c.code.clear();
 		signin_codes.clear();
+		signin_sends.clear();
+		signin_fails.clear();
 	}
 
 	void OnReload(Configuration::Conf &conf) override
@@ -568,9 +622,14 @@ public:
 		{
 			if (it->account != lower || !Anope::TimingSafeEquals(it->code, code))
 				continue;
+			/* Built by Kyle Bargman, link@northfire.org, 2026-12-28: it counts as the second step only when the
+			 * caller checked one; otherwise an account with two-step sign-in still sends NickServ CODE */
+			const bool second = it->second_factor || !na->nc->HasExt("nf_twostep_secret");
 			tokens.erase(it);  /* once */
-			Log(LOG_NORMAL, "forum") << "One-time login code used for " << na->nc->display << " from " << req->GetAddress();
-			req->SetSecondFactorDone();
+			Log(LOG_NORMAL, "forum") << "One-time login code used for " << na->nc->display << " from " << req->GetAddress()
+				<< (second ? "" : " (two-step code still needed)");
+			if (second)
+				req->SetSecondFactorDone();
 			req->Success(this, na);
 			return;
 		}
